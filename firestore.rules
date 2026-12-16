@@ -1,0 +1,41 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function billOf(id) { return get(/databases/$(database)/documents/bills/$(id)).data; }
+
+    // A bill can only be fetched by its (unguessable) code, never listed.
+    match /bills/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() && request.resource.data.payerId == request.auth.uid;
+      allow update, delete: if signedIn() && resource.data.payerId == request.auth.uid;
+    }
+
+    // One document per person per bill.
+    match /splits/{id} {
+      allow read: if signedIn();
+
+      // A friend may only add themselves (while the split is open); the payer may add anyone.
+      allow create: if signedIn() && (
+        (request.resource.data.uid == request.auth.uid
+          && request.resource.data.role == 'member'
+          && request.resource.data.status == 'owes'
+          && billOf(request.resource.data.billId).locked == false)
+        || billOf(request.resource.data.billId).payerId == request.auth.uid
+      );
+
+      // The payer can change anything (confirm / decline / mark paid).
+      // A friend can only flip their own status between "owes" and "requested" (never "settled").
+      allow update: if signedIn() && (
+        billOf(resource.data.billId).payerId == request.auth.uid
+        || (resource.data.uid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'requestedAt', 'declinedAt'])
+            && request.resource.data.status in ['owes', 'requested'])
+      );
+
+      allow delete: if signedIn() && billOf(resource.data.billId).payerId == request.auth.uid;
+    }
+  }
+}
